@@ -24,7 +24,8 @@ func readBattery() -> BatteryReading? {
                           charging: info[kIOPSIsChargingKey] as? Bool ?? false,
                           milliamps: max(0, -amperage), remainingMah: remaining, fullMah: full,
                           chargeMilliamps: max(0, amperage),
-                          systemMinutesToFull: minutesToFull(info, battery: number))
+                          systemMinutesToFull: minutesToFull(info, battery: number),
+                          systemMinutesToEmpty: (info[kIOPSTimeToEmptyKey] as? Int).flatMap { $0 > 0 ? Double($0) : nil })
 }
 
 func readProcesses() -> [ProcessSample] {

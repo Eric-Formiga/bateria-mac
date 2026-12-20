@@ -7,9 +7,12 @@ let start = Date(timeIntervalSince1970: 1_800_000_000)
 let notion = "/private/var/T/AppTranslocation/X/d/Notion.app/Contents/Frameworks/Notion Helper.app/Contents/MacOS/Notion Helper"
 let notionMain = "/private/var/T/AppTranslocation/X/d/Notion.app/Contents/MacOS/Notion"
 
-func battery(_ minute: Double, percent: Int = 64, mA: Double = 450, onBattery: Bool = true, charging: Bool = false) -> BatteryReading {
+/// A carga cai de verdade conforme o consumo, como na bateria real.
+func battery(_ minute: Double, percent: Int = 64, mA: Double = 450, onBattery: Bool = true, charging: Bool = false,
+             system: Double? = nil) -> BatteryReading {
     BatteryReading(date: start.addingTimeInterval(minute * 60), percent: percent, onBattery: onBattery, charging: charging,
-                   milliamps: mA, remainingMah: 4600 * Double(percent) / 100, fullMah: 4600)
+                   milliamps: mA, remainingMah: 4600 * Double(percent) / 100 - (onBattery ? mA * minute / 60 : 0),
+                   fullMah: 4600, systemMinutesToEmpty: system)
 }
 /// Roda minuto a minuto com um processo usando `cores` núcleos e devolve tudo que foi avisado.
 func simulate(minutes: Int, mA: Double, percent: Int = 64, onBattery: Bool = true, path: String, parent: Int32 = 1,
@@ -35,7 +38,21 @@ check("nome do Claude", programName("/Users/x/.local/share/claude/versions/2.1.3
 
 let (calm, none) = simulate(minutes: 30, mA: 450, path: "/usr/bin/x", cores: 0.1)
 check("uso normal não avisa", none.isEmpty)
-check("estimativa pelo gasto real", abs((calm.minutesLeft ?? 0) - 392.5) < 1)
+check("estimativa pela queda real da carga", abs((calm.minutesLeft ?? 0) - 2719.0 / 450 * 60) < 1)
+
+// O caso de 20/12: a corrente informada pula entre picos e pausas a cada minuto; vale a queda da carga.
+var spiky = Monitor(); var mah = 3516.0
+for m in 0...10 {
+    let mA = m % 2 == 0 ? 2219.0 : 295.0
+    spiky.add(BatteryReading(date: start.addingTimeInterval(Double(m) * 60), percent: 76, onBattery: true, charging: false,
+                             milliamps: mA, remainingMah: mah, fullMah: 4600), processes: [])
+    mah -= 700.0 / 60  // consumo real: 700 mA
+}
+check("picos de corrente não enganam a estimativa", abs((spiky.percentPerHour ?? 0) - 700.0 / 4600 * 100) < 0.5)
+var fresh = Monitor()
+fresh.add(battery(0, mA: 2219, system: 349), processes: []); fresh.add(battery(1, mA: 2219, system: 349), processes: [])
+check("recém-aberto: usa a estimativa do macOS e não acende o amarelo", fresh.minutesLeft == 349 && fresh.status == .normal)
+check("recém-aberto sem estimativa do macOS: calculando", Monitor().minutesLeft == nil)
 
 let (_, stuck) = simulate(minutes: 30, mA: 1058, path: notion, cores: 5)
 check("travado avisa uma vez, sem aviso duplo", stuck.count == 1 && stuck[0].title.contains("Notion parece travado"))
@@ -56,7 +73,7 @@ check("pico curto não avisa", early.isEmpty)
 let (_, twoHours) = simulate(minutes: 125, mA: 1058, path: "/Applications/Jogo.app/Contents/MacOS/Jogo", cores: 4)
 check("repete só depois de uma hora", twoHours.count == 2)
 
-let (_, low) = simulate(minutes: 3, mA: 450, percent: 8, path: "/usr/bin/x", cores: 0.1)
+let (_, low) = simulate(minutes: 6, mA: 450, percent: 8, path: "/usr/bin/x", cores: 0.1)
 check("bateria baixa", low.count == 1 && low[0].body.contains("Ligue na tomada"))
 let (_, lowAC) = simulate(minutes: 3, mA: 0, percent: 8, onBattery: false, path: "/usr/bin/x", cores: 0.1)
 check("na tomada não avisa bateria baixa", lowAC.isEmpty)
@@ -65,10 +82,10 @@ var slept = Monitor()
 slept.add(battery(0, mA: 1058), processes: []); slept.add(battery(1, mA: 1058), processes: []); slept.add(battery(60, mA: 300), processes: [])
 check("depois de dormir, recomeça a conta", slept.minutesLeft == nil)
 
-check("status normal na barra", calm.status == .normal && calm.title == "🔋 64% · acaba em 6h33 🟢")
-check("status gastando rápido", simulate(minutes: 5, mA: 1058, path: "/usr/bin/x", cores: 1).0.status == .fast)
+check("status normal na barra", calm.status == .normal && calm.title == "🔋 64% · acaba em 6h03 🟢")
+check("status gastando rápido", simulate(minutes: 6, mA: 1058, path: "/usr/bin/x", cores: 1).0.status == .fast)
 check("status travado", simulate(minutes: 5, mA: 450, path: notion, cores: 5).0.status == .stuck)
-check("status acabando", simulate(minutes: 2, mA: 450, percent: 8, path: "/usr/bin/x", cores: 0.1).0.status == .low)
+check("status acabando", simulate(minutes: 6, mA: 450, percent: 8, path: "/usr/bin/x", cores: 0.1).0.status == .low)
 check("na tomada com pouca carga fica normal", simulate(minutes: 2, mA: 0, percent: 8, onBattery: false, path: "/usr/bin/x", cores: 0.1).0.status == .normal)
 
 func charging(_ minute: Double, percent: Int, mA: Double, systemFull: Double?) -> BatteryReading {

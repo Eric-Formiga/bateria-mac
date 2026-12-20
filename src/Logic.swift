@@ -12,6 +12,7 @@ struct BatteryReading {
     var fullMah: Double
     var chargeMilliamps: Double = 0       // corrente de carga, quando está na tomada
     var systemMinutesToFull: Double? = nil // estimativa do macOS até 100%
+    var systemMinutesToEmpty: Double? = nil // estimativa do macOS até acabar
 }
 
 struct ProcessSample {
@@ -43,6 +44,7 @@ struct Alert: Equatable {
 
 enum Limits {
     static let window: TimeInterval = 10 * 60      // média do gasto e tempo mínimo antes de avisar
+    static let minimumWatch: TimeInterval = 5 * 60 // antes disso, a queda da carga ainda diz pouco
     static let gap: TimeInterval = 180             // intervalo maior que isso: o Mac dormiu
     static let fastPercentPerHour = 18.0
     static let busyCores = 0.5
@@ -173,15 +175,22 @@ struct Monitor {
         }
     }
 
+    /// Consumo médio de verdade: quanto a carga caiu desde a leitura mais antiga da janela.
+    /// A corrente que a bateria informa é uma foto de um instante por minuto e varia até 7 vezes de um
+    /// minuto para o outro (medido em 20/12/2026); a queda da carga, com precisão de 1 mAh, inclui os picos e as pausas.
     private var averageMilliamps: Double? {
-        guard let last = readings.last, last.onBattery, readings.count >= 2 else { return nil }
-        let average = readings.map(\.milliamps).reduce(0, +) / Double(readings.count)
-        return average > 1 ? average : nil
+        guard let first = readings.first, let last = readings.last, last.onBattery else { return nil }
+        let hours = last.date.timeIntervalSince(first.date) / 3600
+        guard hours * 3600 >= Limits.minimumWatch else { return nil }
+        let used = first.remainingMah - last.remainingMah
+        return used > 0 ? used / hours : nil
     }
 
+    /// Pela queda real da carga; nos primeiros minutos, a estimativa do próprio macOS.
     var minutesLeft: Double? {
-        guard let average = averageMilliamps, let last = readings.last else { return nil }
-        return last.remainingMah / average * 60
+        guard let last = readings.last, last.onBattery else { return nil }
+        if let average = averageMilliamps { return last.remainingMah / average * 60 }
+        return last.systemMinutesToEmpty
     }
 
     private var averageChargeMilliamps: Double? {
